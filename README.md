@@ -2,8 +2,6 @@
 
 An MCP (Model Context Protocol) server for searching and administering an OpenArchiver instance.
 
-OpenArchiver is developed at [LogicLabs-OU/OpenArchiver](https://github.com/LogicLabs-OU/OpenArchiver). This MCP project is independent and is not affiliated with, endorsed by, or maintained by the OpenArchiver project or LogicLabs OU.
-
 ## Toolsets
 
 Set `OPENARCHIVER_TOOLSET` to choose which tools MCP clients can discover. The default is `core`.
@@ -48,10 +46,16 @@ npm run build
 npm test
 ```
 
-Install the published package with:
+Run the published package directly with `npx` from GitHub Packages:
 
 ```bash
-npm install -g @imrasalghul/openarchiver-mcp
+npx --yes --registry=https://npm.pkg.github.com --package=@imrasalghul/openarchiver-mcp@1.0.0 openarchiver-mcp
+```
+
+For GitHub Packages authentication, create a GitHub personal access token with `read:packages` (installation) or `write:packages` (publishing), then configure npm:
+
+```bash
+npm login --registry=https://npm.pkg.github.com --scope=@imrasalghul
 ```
 
 ## Configuration
@@ -67,8 +71,13 @@ Example MCP configuration:
 {
   "mcpServers": {
     "openarchiver": {
-      "command": "node",
-      "args": ["C:/Users/Ras/Documents/OpenArchiverMCP/dist/index.js"],
+      "command": "npx",
+      "args": [
+        "--yes",
+        "--registry=https://npm.pkg.github.com",
+        "--package=@imrasalghul/openarchiver-mcp@1.0.0",
+        "openarchiver-mcp"
+      ],
       "env": {
         "OPENARCHIVER_API_KEY": "your-api-key",
         "OPENARCHIVER_API_URL": "https://archiver.alghul.com",
@@ -81,6 +90,8 @@ Example MCP configuration:
 ```
 
 Use `"OPENARCHIVER_TOOLSET": "full"` only for API keys intended to perform administrative operations.
+
+The package is published to GitHub Packages, not npmjs.org.
 
 ## Development
 
