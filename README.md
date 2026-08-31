@@ -48,6 +48,12 @@ npm run build
 npm test
 ```
 
+Install the published package with:
+
+```bash
+npm install -g @imrasalghul/openarchiver-mcp
+```
+
 ## Configuration
 
 - `OPENARCHIVER_API_KEY` — required API key.

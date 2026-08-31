@@ -1,7 +1,20 @@
 {
-  "name": "openarchiver-mcp",
+  "name": "@imrasalghul/openarchiver-mcp",
   "version": "1.0.0",
   "description": "An MCP server for OpenArchiver",
+  "author": "imrasalghul",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/imrasalghul/OpenArchiverMCP.git"
+  },
+  "homepage": "https://github.com/imrasalghul/OpenArchiverMCP#readme",
+  "bugs": {
+    "url": "https://github.com/imrasalghul/OpenArchiverMCP/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "dist/index.js",
   "type": "module",
   "scripts": {
