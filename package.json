@@ -1,0 +1,31 @@
+{
+  "name": "openarchiver-mcp",
+  "version": "1.0.0",
+  "description": "An MCP server for OpenArchiver",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "lint": "eslint src test",
+    "format": "prettier --write src test README.md package.json tsconfig.json eslint.config.js .github/workflows/ci.yml",
+    "format:check": "prettier --check src test README.md package.json tsconfig.json eslint.config.js .github/workflows/ci.yml",
+    "check": "npm run lint && npm run format:check && npm test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^22.10.1",
+    "eslint": "^9.39.5",
+    "prettier": "^3.9.6",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.68.0"
+  }
+}
