@@ -1,11 +1,18 @@
+#!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { readableEmail } from "./email.js";
+import {
+  attachmentBytes,
+  attachmentSearchResults,
+  saveAttachment,
+} from "./attachments.js";
+import { pathToFileURL } from "node:url";
 
 const API_KEY = process.env.OPENARCHIVER_API_KEY;
-const API_URL = (
-  process.env.OPENARCHIVER_API_URL || "https://archiver.alghul.com"
-).replace(/\/$/, "");
+const API_URL = (process.env.OPENARCHIVER_API_URL || "").replace(/\/+$/, "");
 const TOOLSET = process.env.OPENARCHIVER_TOOLSET || "core";
 const parsedTimeout = Number.parseInt(
   process.env.OPENARCHIVER_TIMEOUT_MS || "30000",
@@ -18,6 +25,10 @@ if (!API_KEY) {
   console.error("OPENARCHIVER_API_KEY environment variable is required");
   process.exit(1);
 }
+if (!API_URL) {
+  console.error("OPENARCHIVER_API_URL environment variable is required");
+  process.exit(1);
+}
 if (!/^https?:\/\//i.test(API_URL)) {
   console.error("OPENARCHIVER_API_URL must be an http:// or https:// URL");
   process.exit(1);
@@ -27,11 +38,16 @@ if (TOOLSET !== "core" && TOOLSET !== "full") {
   process.exit(1);
 }
 
-const server = new McpServer({ name: "OpenArchiver", version: "1.0.0" });
+const { version } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { version: string };
+const server = new McpServer({ name: "OpenArchiver", version });
 
 const coreTools = new Set([
   "search_emails",
   "get_email",
+  "search_attachments",
+  "download_attachment",
   "get_archive_stats",
   "get_archive_health",
   "list_ingestion_sources",
@@ -211,18 +227,27 @@ registerSelectedTool(
   "get_email",
   {
     description:
-      "Get one archived email by ID, including attachments and thread details",
-    inputSchema: { id: uuid.describe("Archived email ID") },
+      "Get one archived email by ID with decoded text, HTML, attachment metadata, and thread details",
+    inputSchema: {
+      id: uuid.describe("Archived email ID"),
+      includeRaw: z
+        .boolean()
+        .default(false)
+        .describe("Include the original API raw MIME payload; may be large"),
+    },
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
     },
   },
-  async ({ id }) => {
+  async ({ id, includeRaw }) => {
     try {
       return result(
-        await fetchApi(`/api/v1/archived-emails/${encodeURIComponent(id)}`),
+        await readableEmail(
+          await fetchApi(`/api/v1/archived-emails/${encodeURIComponent(id)}`),
+          includeRaw,
+        ),
       );
     } catch (error) {
       return failure("fetching email", error);
@@ -568,6 +593,182 @@ registerSelectedTool(
       return result(await fetchApi("/api/v1/jobs/queues"));
     } catch (error) {
       return failure("fetching queues", error);
+    }
+  },
+);
+
+registerSelectedTool(
+  "search_attachments",
+  {
+    description:
+      "Find attachments such as a specific PDF by filename or indexed document text. Returns matching filenames, text snippets, and emailId/filename arguments for download_attachment. Uses the existing search index and does not trigger indexing.",
+    inputSchema: z
+      .object({
+        keywords: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(
+            "Filename or words inside the attachment; e.g. contract.pdf or invoice 12345",
+          ),
+        matchIn: z.enum(["filename", "content", "both"]).default("both"),
+        fileExtension: z
+          .string()
+          .regex(/^[a-zA-Z0-9]+$/)
+          .optional()
+          .describe("Optional extension without a dot, e.g. pdf"),
+        sources: sourceList,
+        from: emailList,
+        to: emailList,
+        dateFrom: date.optional(),
+        dateTo: date.optional(),
+        page,
+        limit,
+        sort: z
+          .enum(["relevance", "date_desc", "date_asc"])
+          .default("relevance"),
+      })
+      .refine(
+        (value) =>
+          !value.dateFrom || !value.dateTo || value.dateFrom <= value.dateTo,
+        { message: "dateTo must not be earlier than dateFrom" },
+      ),
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  async ({ matchIn, fileExtension, ...args }) => {
+    try {
+      const params = new URLSearchParams({
+        hasAttachments: "true",
+        matchingStrategy: "all",
+        searchIn:
+          matchIn === "filename"
+            ? "attachment_name"
+            : matchIn === "content"
+              ? "attachment_content"
+              : "attachment_name,attachment_content",
+      });
+      for (const [key, value] of Object.entries(args))
+        if (value !== undefined)
+          params.set(
+            key,
+            Array.isArray(value) ? value.join(",") : String(value),
+          );
+      return result(
+        attachmentSearchResults(
+          await fetchApi(`/api/v1/search?${params}`),
+          matchIn,
+          fileExtension,
+        ),
+      );
+    } catch (error) {
+      return failure("searching attachments", error);
+    }
+  },
+);
+
+registerSelectedTool(
+  "download_attachment",
+  {
+    description:
+      "Retrieve the actual bytes of a PDF or other attachment found by search_attachments or get_email. Select an exact filename, or attachmentIndex from get_email when names repeat. File delivery saves on the MCP server host; inline delivery returns a base64 MCP resource for clients without filesystem access. Does not modify the archive or trigger indexing.",
+    inputSchema: z
+      .object({
+        emailId: uuid.describe("Email ID from search_attachments or get_email"),
+        filename: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Exact original attachment filename"),
+        attachmentIndex: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Zero-based attachmentIndex from get_email attachments"),
+        delivery: z.enum(["file", "inline"]).default("file"),
+      })
+      .refine(
+        (value) =>
+          value.filename !== undefined || value.attachmentIndex !== undefined,
+        { message: "Provide filename or attachmentIndex" },
+      ),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    },
+  },
+  async ({ emailId, filename, attachmentIndex, delivery }) => {
+    try {
+      const data = await fetchApi(
+        `/api/v1/archived-emails/${encodeURIComponent(emailId)}`,
+      );
+      const attachment = await attachmentBytes(
+        data,
+        { filename, attachmentIndex },
+        async (storagePath) => {
+          const response = await fetch(
+            `${API_URL}/api/v1/storage/download?${new URLSearchParams({ path: storagePath })}`,
+            {
+              headers: {
+                "X-API-KEY": API_KEY as string,
+                Accept: "application/octet-stream",
+              },
+              signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+              redirect: "error",
+            },
+          );
+          if (!response.ok)
+            throw new Error(`Attachment API Error: ${response.status}`);
+          return Buffer.from(await response.arrayBuffer());
+        },
+      );
+      const metadata = { emailId, ...attachment.metadata };
+      if (delivery === "inline") {
+        if (attachment.bytes.length > 10 * 1024 * 1024)
+          throw new Error(
+            "Attachment exceeds the 10 MiB inline limit; use file delivery",
+          );
+        return {
+          content: [
+            { type: "text" as const, text: JSON.stringify(metadata, null, 2) },
+            {
+              type: "resource" as const,
+              resource: {
+                uri: `openarchiver://emails/${emailId}/attachments/${attachment.metadata.attachmentIndex}`,
+                mimeType: attachment.metadata.contentType,
+                blob: attachment.bytes.toString("base64"),
+              },
+            },
+          ],
+        };
+      }
+      const filePath = await saveAttachment(
+        process.env.OPENARCHIVER_DOWNLOAD_DIR || "downloads",
+        attachment.metadata.filename,
+        attachment.bytes,
+      );
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({ ...metadata, path: filePath }, null, 2),
+          },
+          {
+            type: "resource_link" as const,
+            uri: pathToFileURL(filePath).href,
+            name: attachment.metadata.filename,
+            mimeType: attachment.metadata.contentType,
+            size: attachment.bytes.length,
+          },
+        ],
+      };
+    } catch (error) {
+      return failure("downloading attachment", error);
     }
   },
 );

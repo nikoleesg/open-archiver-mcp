@@ -1,6 +1,6 @@
 {
   "name": "@imrasalghul/openarchiver-mcp",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "An MCP server for OpenArchiver",
   "author": "imrasalghul",
   "license": "MIT",
@@ -28,21 +28,29 @@
     "lint": "eslint src test",
     "format": "prettier --write src test README.md package.json tsconfig.json eslint.config.js .github/workflows/ci.yml",
     "format:check": "prettier --check src test README.md package.json tsconfig.json eslint.config.js .github/workflows/ci.yml",
-    "check": "npm run lint && npm run format:check && npm test"
+    "check": "npm run lint && npm run format:check && npm test",
+    "prepack": "npm run build",
+    "test:live": "npm run build && node test/live.mjs"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "mailparser": "^3.9.24",
     "zod": "^4.5.4"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
+    "@types/mailparser": "^3.4.6",
     "@types/node": "^22.10.1",
     "eslint": "^9.39.5",
     "prettier": "^3.9.6",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.68.0"
-  }
+  },
+  "files": [
+    "dist/",
+    "README.md"
+  ]
 }
