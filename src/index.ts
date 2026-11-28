@@ -10,6 +10,7 @@ import {
   saveAttachment,
 } from "./attachments.js";
 import { pathToFileURL } from "node:url";
+import { httpConfigFromEnv, startHttp } from "./http.js";
 
 const API_KEY = process.env.OPENARCHIVER_API_KEY;
 const API_URL = (process.env.OPENARCHIVER_API_URL || "").replace(/\/+$/, "");
@@ -37,11 +38,35 @@ if (TOOLSET !== "core" && TOOLSET !== "full") {
   console.error('OPENARCHIVER_TOOLSET must be either "core" or "full"');
   process.exit(1);
 }
+const TRANSPORT = process.env.TRANSPORT || "stdio";
+if (TRANSPORT !== "stdio" && TRANSPORT !== "http") {
+  console.error('TRANSPORT must be either "stdio" or "http"');
+  process.exit(1);
+}
+const EXCLUDED_TOOLS = new Set(
+  (process.env.OPENARCHIVER_EXCLUDE_TOOLS || "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean),
+);
 
 const { version } = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 ) as { version: string };
-const server = new McpServer({ name: "OpenArchiver", version });
+
+// Tool definitions are collected once, then registered on a fresh McpServer for each
+// connection: stdio uses one, stateless HTTP builds one per request.
+type ToolDefinition = [name: string, config: unknown, callback: unknown];
+const toolDefinitions: ToolDefinition[] = [];
+
+function buildServer(): McpServer {
+  const server = new McpServer({ name: "open-archiver-mcp", version });
+  for (const definition of toolDefinitions) {
+    if (!EXCLUDED_TOOLS.has(definition[0]))
+      Reflect.apply(server.registerTool, server, definition);
+  }
+  return server;
+}
 
 const coreTools = new Set([
   "search_emails",
@@ -60,10 +85,10 @@ const registerSelectedTool = ((
   callback: unknown,
 ) => {
   if (TOOLSET === "full" || coreTools.has(name)) {
-    return Reflect.apply(server.registerTool, server, [name, config, callback]);
+    toolDefinitions.push([name, config, callback]);
   }
   return undefined;
-}) as typeof server.registerTool;
+}) as unknown as McpServer["registerTool"];
 
 async function fetchApi(
   path: string,
@@ -774,7 +799,18 @@ registerSelectedTool(
 );
 
 async function main() {
-  await server.connect(new StdioServerTransport());
+  const known = new Set(toolDefinitions.map(([name]) => name));
+  const unknown = [...EXCLUDED_TOOLS].filter((name) => !known.has(name));
+  if (unknown.length) {
+    throw new Error(
+      `OPENARCHIVER_EXCLUDE_TOOLS names tools not in the ${TOOLSET} toolset: ${unknown.join(", ")}`,
+    );
+  }
+  if (TRANSPORT === "http") {
+    await startHttp(buildServer, httpConfigFromEnv(process.env), TOOLSET);
+    return;
+  }
+  await buildServer().connect(new StdioServerTransport());
   console.error(
     `OpenArchiver MCP Server running on stdio (${TOOLSET} toolset)`,
   );

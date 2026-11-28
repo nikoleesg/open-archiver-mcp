@@ -2,6 +2,12 @@
 
 An MCP (Model Context Protocol) server for searching and administering an OpenArchiver instance.
 
+> **This is a fork** of [imrasalghul/OpenArchiverMCP](https://github.com/imrasalghul/OpenArchiverMCP)
+> that adds a stateless **Streamable HTTP** transport with required authentication
+> (Cloudflare Access JWT and/or a bearer token), a Host allowlist and a tool exclusion list.
+> The tools themselves are upstream's, unchanged. stdio still works exactly as upstream.
+> `upstream` is kept as a second git remote; merge from it rather than re-implementing.
+
 ## Toolsets
 
 Set `OPENARCHIVER_TOOLSET` to choose which tools MCP clients can discover. The default is `core`.
@@ -34,7 +40,7 @@ The API does not currently expose audit-log, retention-policy, retention-label, 
 
 ## Requirements
 
-- Node.js 18 or newer
+- Node.js 20 or newer
 - A reachable OpenArchiver instance
 - An OpenArchiver API key with permissions appropriate for the selected tools
 
@@ -48,16 +54,11 @@ npm run build
 npm test
 ```
 
-Run the package directly with `npx` from GitHub Packages:
+This fork is not published to a package registry. Build it from a tag:
 
 ```bash
-npx --yes --registry=https://npm.pkg.github.com --package=@imrasalghul/openarchiver-mcp@1.0.2 openarchiver-mcp
-```
-
-For GitHub Packages authentication, create a GitHub personal access token with `read:packages` (installation) or `write:packages` (publishing), then configure npm:
-
-```bash
-npm login --registry=https://npm.pkg.github.com --scope=@imrasalghul
+git clone --branch v1.0.2-http.1 https://github.com/nikoleesg/open-archiver-mcp.git
+cd open-archiver-mcp && npm ci && npm run build
 ```
 
 ## Configuration
@@ -66,34 +67,77 @@ npm login --registry=https://npm.pkg.github.com --scope=@imrasalghul
 - `OPENARCHIVER_API_URL` — required instance base URL, e.g. `https://archiver.example.com`; no default host.
 - `OPENARCHIVER_TOOLSET` — `core` or `full`; defaults to `core`. Invalid values stop startup with an error.
 - `OPENARCHIVER_TIMEOUT_MS` — positive request timeout in milliseconds; defaults to `30000`.
+- `OPENARCHIVER_EXCLUDE_TOOLS` — comma-separated tool names to hide, e.g. `download_attachment`. A name not in the selected toolset stops startup with an error.
+- `OPENARCHIVER_DOWNLOAD_DIR` — where `download_attachment` saves files with `delivery: "file"`; defaults to `./downloads`. In HTTP mode the file lands on the server, not the client, so point it at a tmpfs or exclude the tool.
+- `TRANSPORT` — `stdio` (default) or `http`.
 
-Example MCP configuration:
+Use `"OPENARCHIVER_TOOLSET": "full"` only for API keys intended to perform administrative operations.
+
+An OpenArchiver API key carries the permissions of the user who created it. For agent access, create a dedicated user whose role has only `search:archive`, `read:archive`, `read:dashboard` and `read:ingestion`.
+
+## Streamable HTTP mode
+
+`TRANSPORT=http` serves MCP at `POST /mcp` and a liveness probe at `GET /health`.
+
+- **Stateless.** Each POST gets a fresh server and transport; no `Mcp-Session-Id` is issued and nothing is kept between requests. Responses are plain JSON (no SSE). `GET` and `DELETE` on `/mcp` return `405`.
+- **Authentication is required.** Startup fails unless one of these is configured:
+  - `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD` — accept requests whose `Cf-Access-Jwt-Assertion` header is a valid Cloudflare Access token: RS256, signed by the team's keys (`https://<team>/cdn-cgi/access/certs`, fetched and cached), issuer `https://<team>`, audience = the Access application's AUD tag, not expired. The server needs outbound HTTPS to the team domain.
+  - `MCP_BEARER_TOKEN` — accept `Authorization: Bearer <token>`; at least 32 characters, compared in constant time.
+  - Both may be set; either one passing is enough.
+  - `MCP_AUTH=none` — explicitly no authentication, for local testing only. It cannot be combined with the two above.
+- **Host allowlist.** `MCP_ALLOWED_HOSTS` (comma-separated host names, port ignored) rejects any other `Host` header with `403`. Recommended whenever the server is behind a reverse proxy. `/health` is exempt so a container healthcheck on `127.0.0.1` works.
+- **No CORS headers** are sent, so a browser page on another origin cannot read responses.
+- `MCP_HTTP_HOST` (default `127.0.0.1`; use `0.0.0.0` in a container), `MCP_HTTP_PORT` (default `9000`), `MCP_MAX_BODY_BYTES` (default `1048576`, `413` above it).
+
+`/health` is unauthenticated and returns only `{"status":"ok"}`.
+
+```bash
+TRANSPORT=http MCP_HTTP_HOST=0.0.0.0 \
+OPENARCHIVER_API_URL=http://open-archiver:3000 OPENARCHIVER_API_KEY=<OPENARCHIVER_API_KEY> \
+CF_ACCESS_TEAM_DOMAIN=<TEAM>.cloudflareaccess.com CF_ACCESS_AUD=<ACCESS_APP_AUD_TAG> \
+MCP_ALLOWED_HOSTS=<PUBLIC_HOSTNAME> \
+node dist/index.js
+```
+
+## Client config
+
+Remote, over Streamable HTTP (for example through a Cloudflare MCP server portal, which handles sign-in, or directly with a bearer token):
 
 ```json
 {
   "mcpServers": {
-    "openarchiver": {
-      "command": "npx",
-      "args": [
-        "--yes",
-        "--registry=https://npm.pkg.github.com",
-        "--package=@imrasalghul/openarchiver-mcp@1.0.2",
-        "openarchiver-mcp"
-      ],
-      "env": {
-        "OPENARCHIVER_API_KEY": "your-api-key",
-        "OPENARCHIVER_API_URL": "https://archiver.example.com",
-        "OPENARCHIVER_TOOLSET": "core",
-        "OPENARCHIVER_TIMEOUT_MS": "30000"
+    "open-archiver": {
+      "type": "http",
+      "url": "https://<PUBLIC_HOSTNAME>/mcp",
+      "headers": {
+        "Authorization": "Bearer <MCP_BEARER_TOKEN>"
       }
     }
   }
 }
 ```
 
-Use `"OPENARCHIVER_TOOLSET": "full"` only for API keys intended to perform administrative operations.
+Omit `headers` when the client reaches the server through a Cloudflare MCP server portal URL instead.
 
-The package is published to GitHub Packages, not npmjs.org.
+Local, over stdio, from a built checkout of this repo:
+
+```json
+{
+  "mcpServers": {
+    "open-archiver": {
+      "command": "node",
+      "args": ["dist/index.js"],
+      "env": {
+        "OPENARCHIVER_API_KEY": "<OPENARCHIVER_API_KEY>",
+        "OPENARCHIVER_API_URL": "https://<OPENARCHIVER_HOST>",
+        "OPENARCHIVER_TOOLSET": "core"
+      }
+    }
+  }
+}
+```
+
+`<OPENARCHIVER_API_KEY>` comes from OpenArchiver's **Settings > API Keys**, created while signed in as the dedicated read-only user. `<MCP_BEARER_TOKEN>` is any random string of 32+ characters (`openssl rand -hex 32`) set on both sides.
 
 ## Development
 
@@ -103,7 +147,7 @@ npm test
 npm run check
 ```
 
-The tests start a local mock API and verify MCP discovery, tool annotations, input validation, reindex routing, partial health responses, and successful handling of `204 No Content` deletions. They do not modify a live OpenArchiver instance.
+The tests start a local mock API and verify MCP discovery, HTTP authentication (bearer and Cloudflare Access tokens signed by a local test key), Host and method checks, body limits, tool exclusion, tool annotations, input validation, reindex routing, partial health responses, and successful handling of `204 No Content` deletions. They do not modify a live OpenArchiver instance.
 
 ## Email response format
 

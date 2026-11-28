@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here.
 
+## [1.0.2-http.1] - 2026-11-28
+
+Fork of upstream 1.0.2 (commit `9056f98`). Tools are unchanged.
+
+### Added
+
+- `TRANSPORT=http`: stateless Streamable HTTP at `POST /mcp`, JSON responses, `GET /health`.
+- Required HTTP authentication: Cloudflare Access JWT (`CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`) and/or `MCP_BEARER_TOKEN`; `MCP_AUTH=none` must be explicit.
+- `MCP_ALLOWED_HOSTS` Host allowlist, `MCP_MAX_BODY_BYTES` request cap, no CORS headers.
+- `OPENARCHIVER_EXCLUDE_TOOLS` to hide tools from the selected toolset.
+- HTTP test suite (`test/http.test.mjs`).
+
+### Changed
+
+- `serverInfo.name` is `open-archiver-mcp`.
+- Package renamed `open-archiver-mcp`, not published; GitHub Packages config removed.
+- Node.js 20 or newer (18 is end-of-life); CI runs 20, 22 and 24.
+- `jose` is a direct dependency.
+
 ## [1.0.2] - 2026-09-11
 
 Compared with [1.0.1](https://github.com/imrasalghul/OpenArchiverMCP/releases/tag/v1.0.1).

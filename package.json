@@ -1,20 +1,16 @@
 {
-  "name": "@imrasalghul/openarchiver-mcp",
-  "version": "1.0.2",
-  "description": "An MCP server for OpenArchiver",
+  "name": "open-archiver-mcp",
+  "version": "1.0.2-http.1",
+  "description": "An MCP server for OpenArchiver, with a stateless Streamable HTTP mode",
   "author": "imrasalghul",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/imrasalghul/OpenArchiverMCP.git"
+    "url": "git+https://github.com/nikoleesg/open-archiver-mcp.git"
   },
-  "homepage": "https://github.com/imrasalghul/OpenArchiverMCP#readme",
+  "homepage": "https://github.com/nikoleesg/open-archiver-mcp#readme",
   "bugs": {
-    "url": "https://github.com/imrasalghul/OpenArchiverMCP/issues"
-  },
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://npm.pkg.github.com"
+    "url": "https://github.com/nikoleesg/open-archiver-mcp/issues"
   },
   "main": "dist/index.js",
   "bin": {
@@ -33,10 +29,11 @@
     "test:live": "npm run build && node test/live.mjs"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "jose": "^6.2.18",
     "mailparser": "^3.9.24",
     "zod": "^4.5.4"
   },
