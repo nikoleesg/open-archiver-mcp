@@ -12,6 +12,7 @@ import {
 import { pathToFileURL } from "node:url";
 import { httpConfigFromEnv, startHttp } from "./http.js";
 import { compactSearchResults } from "./search.js";
+import { requestApiKey } from "./context.js";
 
 const API_KEY = process.env.OPENARCHIVER_API_KEY;
 const API_URL = (process.env.OPENARCHIVER_API_URL || "").replace(/\/+$/, "");
@@ -23,9 +24,37 @@ const parsedTimeout = Number.parseInt(
 const REQUEST_TIMEOUT_MS =
   Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 30000;
 
-if (!API_KEY) {
+const TRANSPORT = process.env.TRANSPORT || "stdio";
+if (TRANSPORT !== "stdio" && TRANSPORT !== "http") {
+  console.error('TRANSPORT must be either "stdio" or "http"');
+  process.exit(1);
+}
+const KEY_SOURCE = process.env.OPENARCHIVER_KEY_SOURCE || "env";
+if (KEY_SOURCE !== "env" && KEY_SOURCE !== "header") {
+  console.error('OPENARCHIVER_KEY_SOURCE must be either "env" or "header"');
+  process.exit(1);
+}
+if (KEY_SOURCE === "header") {
+  if (TRANSPORT !== "http") {
+    console.error("OPENARCHIVER_KEY_SOURCE=header requires TRANSPORT=http");
+    process.exit(1);
+  }
+  // No fallback: a request without a key must never borrow a server-held one.
+  if (API_KEY) {
+    console.error(
+      "OPENARCHIVER_API_KEY must be unset when OPENARCHIVER_KEY_SOURCE=header",
+    );
+    process.exit(1);
+  }
+} else if (!API_KEY) {
   console.error("OPENARCHIVER_API_KEY environment variable is required");
   process.exit(1);
+}
+
+function currentApiKey(): string {
+  const key = KEY_SOURCE === "header" ? requestApiKey.getStore() : API_KEY;
+  if (!key) throw new Error("No OpenArchiver API key for this request");
+  return key;
 }
 if (!API_URL) {
   console.error("OPENARCHIVER_API_URL environment variable is required");
@@ -37,11 +66,6 @@ if (!/^https?:\/\//i.test(API_URL)) {
 }
 if (TOOLSET !== "core" && TOOLSET !== "full") {
   console.error('OPENARCHIVER_TOOLSET must be either "core" or "full"');
-  process.exit(1);
-}
-const TRANSPORT = process.env.TRANSPORT || "stdio";
-if (TRANSPORT !== "stdio" && TRANSPORT !== "http") {
-  console.error('TRANSPORT must be either "stdio" or "http"');
   process.exit(1);
 }
 const EXCLUDED_TOOLS = new Set(
@@ -96,7 +120,7 @@ async function fetchApi(
   options: RequestInit = {},
 ): Promise<unknown> {
   const headers = new Headers(options.headers);
-  headers.set("X-API-KEY", API_KEY as string);
+  headers.set("X-API-KEY", currentApiKey());
   headers.set("Accept", "application/json");
   if (options.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -762,7 +786,7 @@ registerSelectedTool(
             `${API_URL}/api/v1/storage/download?${new URLSearchParams({ path: storagePath })}`,
             {
               headers: {
-                "X-API-KEY": API_KEY as string,
+                "X-API-KEY": currentApiKey(),
                 Accept: "application/octet-stream",
               },
               signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -829,7 +853,11 @@ async function main() {
     );
   }
   if (TRANSPORT === "http") {
-    await startHttp(buildServer, httpConfigFromEnv(process.env), TOOLSET);
+    await startHttp(
+      buildServer,
+      httpConfigFromEnv(process.env, KEY_SOURCE === "header"),
+      TOOLSET,
+    );
     return;
   }
   await buildServer().connect(new StdioServerTransport());

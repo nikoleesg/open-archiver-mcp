@@ -7,6 +7,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { requestApiKey } from "./context.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 
@@ -22,6 +23,9 @@ export type HttpConfig = {
   cfAccess: { issuer: string; audience: string; certsUrl: string } | null;
   authDisabled: boolean;
   maxBodyBytes: number;
+  // Set when OPENARCHIVER_KEY_SOURCE=header: the lower-case header carrying each
+  // request's OpenArchiver API key.
+  keyHeader: string | null;
 };
 
 const MCP_PATH = "/mcp";
@@ -32,7 +36,20 @@ function digest(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
 }
 
-export function httpConfigFromEnv(env: NodeJS.ProcessEnv): HttpConfig {
+export function httpConfigFromEnv(
+  env: NodeJS.ProcessEnv,
+  keyFromHeader = false,
+): HttpConfig {
+  let keyHeader: string | null = null;
+  if (keyFromHeader) {
+    keyHeader = (env.OPENARCHIVER_KEY_HEADER || "x-openarchiver-key")
+      .trim()
+      .toLowerCase();
+    if (!/^[a-z0-9-]+$/.test(keyHeader) || keyHeader === "authorization")
+      throw new Error(
+        "OPENARCHIVER_KEY_HEADER must be a plain header name other than Authorization",
+      );
+  }
   const host = env.MCP_HTTP_HOST || "127.0.0.1";
   const port = Number.parseInt(env.MCP_HTTP_PORT ?? "9000", 10);
   if (!Number.isInteger(port) || port < 0 || port > 65535)
@@ -80,9 +97,11 @@ export function httpConfigFromEnv(env: NodeJS.ProcessEnv): HttpConfig {
     throw new Error(
       "MCP_AUTH=none conflicts with MCP_BEARER_TOKEN or CF_ACCESS_* settings",
     );
-  if (!authDisabled && token === undefined && !cfAccess)
+  // In header mode the OpenArchiver key is itself the credential: OpenArchiver
+  // rejects a wrong one. The other methods stay available as an extra layer.
+  if (!authDisabled && !keyHeader && token === undefined && !cfAccess)
     throw new Error(
-      "HTTP mode needs MCP_BEARER_TOKEN, CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD, or an explicit MCP_AUTH=none",
+      "HTTP mode needs MCP_BEARER_TOKEN, CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD, OPENARCHIVER_KEY_SOURCE=header, or an explicit MCP_AUTH=none",
     );
 
   const maxBodyBytes = Number.parseInt(env.MCP_MAX_BODY_BYTES ?? "1048576", 10);
@@ -97,6 +116,7 @@ export function httpConfigFromEnv(env: NodeJS.ProcessEnv): HttpConfig {
     cfAccess,
     authDisabled,
     maxBodyBytes,
+    keyHeader,
   };
 }
 
@@ -161,6 +181,8 @@ function makeAuthenticator(config: HttpConfig) {
 
   return async (req: IncomingMessage): Promise<string | null> => {
     if (config.authDisabled) return "none";
+    if (config.keyHeader && !config.bearerDigest && !config.cfAccess)
+      return "openarchiver-key";
 
     const bearer = /^Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization ?? "");
     if (config.bearerDigest && bearer) {
@@ -227,6 +249,19 @@ export async function startHttp(
     }
     if (!authMethod) return rpcError(res, 401, -32001, "Unauthorized");
 
+    let apiKey: string | undefined;
+    if (config.keyHeader) {
+      const value = req.headers[config.keyHeader];
+      apiKey = typeof value === "string" ? value.trim() : undefined;
+      if (!apiKey)
+        return rpcError(
+          res,
+          401,
+          -32001,
+          `Unauthorized: missing ${config.keyHeader} header`,
+        );
+    }
+
     // Stateless: no server-initiated SSE stream and no session to delete.
     if (req.method !== "POST")
       return sendJson(
@@ -261,7 +296,10 @@ export async function startHttp(
     });
     try {
       await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      const handle = () => transport.handleRequest(req, res, body);
+      await (apiKey === undefined
+        ? handle()
+        : requestApiKey.run(apiKey, handle));
     } catch (error) {
       console.error("MCP request failed:", error);
       if (!res.headersSent) rpcError(res, 500, -32603, "Internal error");
@@ -279,7 +317,11 @@ export async function startHttp(
   const { port } = httpServer.address() as AddressInfo;
   const auth = config.authDisabled
     ? "NO AUTH"
-    : [config.bearerDigest && "bearer", config.cfAccess && "cf-access"]
+    : [
+        config.bearerDigest && "bearer",
+        config.cfAccess && "cf-access",
+        config.keyHeader && `openarchiver key from ${config.keyHeader}`,
+      ]
         .filter(Boolean)
         .join(" + ");
   console.error(

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import http from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -28,8 +29,15 @@ function listen(server) {
 }
 
 before(async () => {
-  api = http.createServer((request, response) => {
+  api = http.createServer(async (request, response) => {
     apiRequests.push({ url: request.url, key: request.headers["x-api-key"] });
+    if (request.headers["x-api-key"] === "rejected-key") {
+      response.writeHead(401, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ message: "Invalid API key" }));
+    }
+    // Random latency so concurrent requests interleave.
+    if (/[?&]keywords=k-/.test(request.url ?? ""))
+      await sleep(Math.random() * 40);
     response.writeHead(200, { "content-type": "application/json" });
     const body = "x".repeat(5000) + "invoice" + "y".repeat(5000);
     response.end(
@@ -351,4 +359,117 @@ test("OPENARCHIVER_EXCLUDE_TOOLS hides tools and rejects unknown names", async (
     OPENARCHIVER_EXCLUDE_TOOLS: "delete_user",
   });
   assert.match(error.stderr, /not in the core toolset: delete_user/);
+});
+
+test("header key mode: startup rules", async () => {
+  const header = { OPENARCHIVER_KEY_SOURCE: "header" };
+  assert.match(
+    (await exitOf({ ...header })).stderr,
+    /OPENARCHIVER_API_KEY must be unset/,
+    "no server-held fallback key",
+  );
+  assert.match(
+    (
+      await exitOf({
+        ...header,
+        OPENARCHIVER_API_KEY: undefined,
+        TRANSPORT: "stdio",
+      })
+    ).stderr,
+    /requires TRANSPORT=http/,
+  );
+  assert.match(
+    (
+      await exitOf({
+        ...header,
+        OPENARCHIVER_API_KEY: undefined,
+        OPENARCHIVER_KEY_HEADER: "Authorization",
+      })
+    ).stderr,
+    /other than Authorization/,
+  );
+  assert.match(
+    (await exitOf({ OPENARCHIVER_KEY_SOURCE: "cookie", MCP_AUTH: "none" }))
+      .stderr,
+    /OPENARCHIVER_KEY_SOURCE/,
+  );
+  assert.match(
+    (await exitOf({ OPENARCHIVER_API_KEY: undefined, MCP_AUTH: "none" }))
+      .stderr,
+    /OPENARCHIVER_API_KEY environment variable is required/,
+    "env mode still needs a key",
+  );
+});
+
+test("header key mode: each request uses its own key, concurrently", async () => {
+  const { base } = await launch({
+    OPENARCHIVER_KEY_SOURCE: "header",
+    OPENARCHIVER_API_KEY: undefined,
+  });
+
+  const missing = await post(base);
+  assert.equal(missing.status, 401);
+  assert.match((await missing.json()).error.message, /x-openarchiver-key/);
+
+  const alice = await client(base, { "x-openarchiver-key": "key-alice" });
+  const bob = await client(base, { "x-openarchiver-key": "key-bob" });
+  const before = apiRequests.length;
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) => [
+      alice.callTool({
+        name: "search_emails",
+        arguments: { keywords: `k-alice-${i}` },
+      }),
+      bob.callTool({
+        name: "search_emails",
+        arguments: { keywords: `k-bob-${i}` },
+      }),
+    ]).flat(),
+  );
+  const seen = apiRequests.slice(before);
+  assert.equal(seen.length, 40);
+  for (const { url, key } of seen) {
+    const who = /keywords=k-(alice|bob)-/.exec(url)[1];
+    assert.equal(key, `key-${who}`, `request ${url} used ${key}`);
+  }
+
+  const rejected = await client(base, { "x-openarchiver-key": "rejected-key" });
+  const result = await rejected.callTool({
+    name: "search_emails",
+    arguments: { keywords: "anything" },
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /401/);
+  assert.doesNotMatch(
+    result.content[0].text,
+    /rejected-key/,
+    "key never echoed",
+  );
+  await Promise.all([alice.close(), bob.close(), rejected.close()]);
+});
+
+test("header key mode: custom header name, and stacking with a bearer token", async () => {
+  const { base } = await launch({
+    OPENARCHIVER_KEY_SOURCE: "header",
+    OPENARCHIVER_API_KEY: undefined,
+    OPENARCHIVER_KEY_HEADER: "X-Archive-Key",
+    MCP_BEARER_TOKEN: TOKEN,
+  });
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  assert.equal(
+    (await post(base, { "x-archive-key": "key-carol" })).status,
+    401,
+    "bearer still required",
+  );
+  assert.equal((await post(base, auth)).status, 401, "key still required");
+  assert.equal(
+    (await post(base, { ...auth, "x-openarchiver-key": "key-carol" })).status,
+    401,
+    "default name ignored",
+  );
+
+  const c = await client(base, { ...auth, "x-archive-key": "key-carol" });
+  await c.callTool({ name: "search_emails", arguments: { keywords: "carol" } });
+  assert.equal(apiRequests.at(-1).key, "key-carol");
+  await c.close();
 });

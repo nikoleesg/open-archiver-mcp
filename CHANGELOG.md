@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [1.0.2-http.3] - 2026-11-28
+
+### Added
+
+- `OPENARCHIVER_KEY_SOURCE=header` (HTTP only): each request carries its own OpenArchiver API key in `X-OpenArchiver-Key` (`OPENARCHIVER_KEY_HEADER` to rename), held per request with `AsyncLocalStorage`. The server then holds no key; `OPENARCHIVER_API_KEY` must be unset. Missing key: `401`. Counts as authentication on its own; bearer and Access checks can be layered on top.
+
 ## [1.0.2-http.2] - 2026-11-28
 
 ### Changed

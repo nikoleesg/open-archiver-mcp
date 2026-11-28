@@ -1,6 +1,6 @@
 {
   "name": "open-archiver-mcp",
-  "version": "1.0.2-http.2",
+  "version": "1.0.2-http.3",
   "description": "An MCP server for OpenArchiver, with a stateless Streamable HTTP mode",
   "author": "imrasalghul",
   "license": "MIT",

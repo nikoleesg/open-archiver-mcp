@@ -4,7 +4,8 @@ An MCP (Model Context Protocol) server for searching and administering an OpenAr
 
 > **This is a fork** of [imrasalghul/OpenArchiverMCP](https://github.com/imrasalghul/OpenArchiverMCP)
 > that adds a stateless **Streamable HTTP** transport with required authentication
-> (Cloudflare Access JWT and/or a bearer token), a Host allowlist and a tool exclusion list,
+> (Cloudflare Access JWT and/or a bearer token), an optional per-request OpenArchiver key
+> read from a header instead of the environment, a Host allowlist and a tool exclusion list,
 > and keeps responses small enough for an agent's context: search hits drop Meilisearch's
 > duplicate `_formatted` copy and cut long bodies to an excerpt around the match
 > (`bodyChars`), and `get_email` leaves HTML out unless `includeHtml: true`.
@@ -66,7 +67,9 @@ cd open-archiver-mcp && npm ci && npm run build
 
 ## Configuration
 
-- `OPENARCHIVER_API_KEY` — required API key.
+- `OPENARCHIVER_API_KEY` — required API key, unless `OPENARCHIVER_KEY_SOURCE=header`.
+- `OPENARCHIVER_KEY_SOURCE` — `env` (default: the key above, for every call) or `header` (HTTP only: each request brings its own key; see below).
+- `OPENARCHIVER_KEY_HEADER` — the header carrying the key in `header` mode; defaults to `X-OpenArchiver-Key`.
 - `OPENARCHIVER_API_URL` — required instance base URL, e.g. `https://archiver.example.com`; no default host.
 - `OPENARCHIVER_TOOLSET` — `core` or `full`; defaults to `core`. Invalid values stop startup with an error.
 - `OPENARCHIVER_TIMEOUT_MS` — positive request timeout in milliseconds; defaults to `30000`.
@@ -83,11 +86,13 @@ An OpenArchiver API key carries the permissions of the user who created it. For 
 `TRANSPORT=http` serves MCP at `POST /mcp` and a liveness probe at `GET /health`.
 
 - **Stateless.** Each POST gets a fresh server and transport; no `Mcp-Session-Id` is issued and nothing is kept between requests. Responses are plain JSON (no SSE). `GET` and `DELETE` on `/mcp` return `405`.
+- **Per-request key (`OPENARCHIVER_KEY_SOURCE=header`).** The server holds no OpenArchiver key. Each request must carry one in `X-OpenArchiver-Key` (or `OPENARCHIVER_KEY_HEADER`); without it the request gets `401` before any tool runs. Every API call made while handling that request uses that key, so concurrent callers with different keys get exactly their own key's permissions, and OpenArchiver rejects a wrong key itself. `OPENARCHIVER_API_KEY` must be unset in this mode, so a request can never fall back to a server-held key. The key is never logged or echoed. This suits a gateway that injects a per-server header, such as a Cloudflare MCP server portal entry with `auth_type: bearer` and `{"headers":{"X-OpenArchiver-Key":"<key>"}}`: one entry per key, all pointing at the same server.
 - **Authentication is required.** Startup fails unless one of these is configured:
   - `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD` — accept requests whose `Cf-Access-Jwt-Assertion` header is a valid Cloudflare Access token: RS256, signed by the team's keys (`https://<team>/cdn-cgi/access/certs`, fetched and cached), issuer `https://<team>`, audience = the Access application's AUD tag, not expired. The server needs outbound HTTPS to the team domain.
   - `MCP_BEARER_TOKEN` — accept `Authorization: Bearer <token>`; at least 32 characters, compared in constant time.
   - Both may be set; either one passing is enough.
-  - `MCP_AUTH=none` — explicitly no authentication, for local testing only. It cannot be combined with the two above.
+  - `OPENARCHIVER_KEY_SOURCE=header` — the OpenArchiver key is the credential. The two methods above can still be added as an extra layer; then a request needs both.
+  - `MCP_AUTH=none` — explicitly no authentication, for local testing only. It cannot be combined with the bearer or Access settings.
 - **Host allowlist.** `MCP_ALLOWED_HOSTS` (comma-separated host names, port ignored) rejects any other `Host` header with `403`. Recommended whenever the server is behind a reverse proxy. `/health` is exempt so a container healthcheck on `127.0.0.1` works.
 - **No CORS headers** are sent, so a browser page on another origin cannot read responses.
 - `MCP_HTTP_HOST` (default `127.0.0.1`; use `0.0.0.0` in a container), `MCP_HTTP_PORT` (default `9000`), `MCP_MAX_BODY_BYTES` (default `1048576`, `413` above it).
@@ -120,7 +125,23 @@ Remote, over Streamable HTTP (for example through a Cloudflare MCP server portal
 }
 ```
 
-Omit `headers` when the client reaches the server through a Cloudflare MCP server portal URL instead.
+With `OPENARCHIVER_KEY_SOURCE=header`, send the OpenArchiver key instead of (or as well as) the bearer token:
+
+```json
+{
+  "mcpServers": {
+    "open-archiver": {
+      "type": "http",
+      "url": "https://<PUBLIC_HOSTNAME>/mcp",
+      "headers": {
+        "X-OpenArchiver-Key": "<OPENARCHIVER_API_KEY>"
+      }
+    }
+  }
+}
+```
+
+Omit `headers` when the client reaches the server through a Cloudflare MCP server portal URL instead; the portal's server entry adds them.
 
 Local, over stdio, from a built checkout of this repo:
 
