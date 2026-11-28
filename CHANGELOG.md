@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here.
 
+## [1.0.2-http.2] - 2026-11-28
+
+### Changed
+
+- `search_emails` drops Meilisearch's `_formatted` duplicate of every hit.
+- `search_emails` cuts bodies and attachment texts longer than the new `bodyChars` parameter (default 2000, `0` = whole) to an excerpt around the first match, flagged with `bodyTruncated`/`bodyLength`/`bodyExcerptStart` (`contentTruncated`/`contentLength`/`contentExcerptStart` for attachments).
+- `get_email` leaves the HTML body out unless the new `includeHtml: true` is passed, and reports `htmlAvailable`/`htmlLength` instead. Upstream always includes it.
+- Tool descriptions tell the model when to call `get_email` and when to ask for HTML.
+
 ## [1.0.2-http.1] - 2026-11-28
 
 Fork of upstream 1.0.2 (commit `9056f98`). Tools are unchanged.

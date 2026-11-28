@@ -11,6 +11,7 @@ import {
 } from "./attachments.js";
 import { pathToFileURL } from "node:url";
 import { httpConfigFromEnv, startHttp } from "./http.js";
+import { compactSearchResults } from "./search.js";
 
 const API_KEY = process.env.OPENARCHIVER_API_KEY;
 const API_URL = (process.env.OPENARCHIVER_API_URL || "").replace(/\/+$/, "");
@@ -190,6 +191,15 @@ const searchSchema = z
     page,
     limit,
     matchingStrategy: z.enum(["last", "all", "frequency"]).default("last"),
+    bodyChars: z
+      .number()
+      .int()
+      .min(0)
+      .max(200000)
+      .default(2000)
+      .describe(
+        "Longest body or attachment text returned per hit, as an excerpt around the first match; 0 returns them whole",
+      ),
   })
   .superRefine((value, context) => {
     const hasFilter = [
@@ -223,7 +233,7 @@ registerSelectedTool(
   "search_emails",
   {
     description:
-      "Search archived emails with full-text search and structured filters",
+      "Search archived emails with full-text search and structured filters. Each hit carries sender, recipients, date, subject, attachment names and the body. Bodies longer than bodyChars (default 2000) are cut to an excerpt around the first match and marked bodyTruncated with the full bodyLength; call get_email with the hit's id to read the whole message, or set bodyChars to 0 for whole bodies.",
     inputSchema: searchSchema,
     annotations: {
       readOnlyHint: true,
@@ -231,7 +241,7 @@ registerSelectedTool(
       idempotentHint: true,
     },
   },
-  async (args) => {
+  async ({ bodyChars, ...args }) => {
     try {
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries(args)) {
@@ -241,7 +251,12 @@ registerSelectedTool(
             Array.isArray(value) ? value.join(",") : String(value),
           );
       }
-      return result(await fetchApi(`/api/v1/search?${params}`));
+      return result(
+        compactSearchResults(
+          await fetchApi(`/api/v1/search?${params}`),
+          bodyChars,
+        ),
+      );
     } catch (error) {
       return failure("searching emails", error);
     }
@@ -252,9 +267,15 @@ registerSelectedTool(
   "get_email",
   {
     description:
-      "Get one archived email by ID with decoded text, HTML, attachment metadata, and thread details",
+      "Get one archived email by ID with its full decoded plain text, attachment metadata, and thread details. HTML is left out unless includeHtml is true; ask for it when layout matters, such as invoices, statements, receipts or any email whose content is in tables. htmlAvailable says whether the message has an HTML part.",
     inputSchema: {
       id: uuid.describe("Archived email ID"),
+      includeHtml: z
+        .boolean()
+        .default(false)
+        .describe(
+          "Include the HTML body; use for tables and layout. Often several times larger than the text",
+        ),
       includeRaw: z
         .boolean()
         .default(false)
@@ -266,12 +287,13 @@ registerSelectedTool(
       idempotentHint: true,
     },
   },
-  async ({ id, includeRaw }) => {
+  async ({ id, includeRaw, includeHtml }) => {
     try {
       return result(
         await readableEmail(
           await fetchApi(`/api/v1/archived-emails/${encodeURIComponent(id)}`),
           includeRaw,
+          includeHtml,
         ),
       );
     } catch (error) {

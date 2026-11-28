@@ -41,7 +41,11 @@ export async function parseEmail(data: unknown) {
   return { metadata, raw, parsed };
 }
 
-export async function readableEmail(data: unknown, includeRaw = false) {
+export async function readableEmail(
+  data: unknown,
+  includeRaw = false,
+  includeHtml = true,
+) {
   const { metadata, raw, parsed } = await parseEmail(data);
   if (!parsed) return data;
   return {
@@ -56,7 +60,12 @@ export async function readableEmail(data: unknown, includeRaw = false) {
       date: parsed.date,
       messageId: parsed.messageId,
       text: parsed.text ?? "",
-      html: parsed.html || null,
+      ...(includeHtml
+        ? { html: parsed.html || null }
+        : {
+            htmlAvailable: Boolean(parsed.html),
+            ...(parsed.html ? { htmlLength: parsed.html.length } : {}),
+          }),
       attachments: parsed.attachments.map((attachment, attachmentIndex) => ({
         attachmentIndex,
         filename: attachment.filename,

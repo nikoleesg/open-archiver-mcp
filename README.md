@@ -4,8 +4,11 @@ An MCP (Model Context Protocol) server for searching and administering an OpenAr
 
 > **This is a fork** of [imrasalghul/OpenArchiverMCP](https://github.com/imrasalghul/OpenArchiverMCP)
 > that adds a stateless **Streamable HTTP** transport with required authentication
-> (Cloudflare Access JWT and/or a bearer token), a Host allowlist and a tool exclusion list.
-> The tools themselves are upstream's, unchanged. stdio still works exactly as upstream.
+> (Cloudflare Access JWT and/or a bearer token), a Host allowlist and a tool exclusion list,
+> and keeps responses small enough for an agent's context: search hits drop Meilisearch's
+> duplicate `_formatted` copy and cut long bodies to an excerpt around the match
+> (`bodyChars`), and `get_email` leaves HTML out unless `includeHtml: true`.
+> Tool names and every other tool are upstream's. stdio works as upstream.
 > `upstream` is kept as a second git remote; merge from it rather than re-implementing.
 
 ## Toolsets
@@ -16,8 +19,8 @@ Set `OPENARCHIVER_TOOLSET` to choose which tools MCP clients can discover. The d
 
 Core is read-only and intended for everyday archive access:
 
-- `search_emails` — search email text and structured fields.
-- `get_email` — retrieve one archived email with decoded MIME text/HTML, attachment metadata, and thread details. Set `includeRaw: true` to also return the original API raw payload.
+- `search_emails` — search email text and structured fields. Long bodies come back as excerpts around the match; see [Search response format](#search-response-format).
+- `get_email` — retrieve one archived email with its full decoded text, attachment metadata, and thread details. Set `includeHtml: true` for the HTML body, `includeRaw: true` to also return the original API raw payload.
 - `get_archive_stats` — return dashboard and per-source statistics together.
 - `get_archive_health` — return global index health and optional per-source health.
 - `list_ingestion_sources` — list accessible sources.
@@ -149,9 +152,19 @@ npm run check
 
 The tests start a local mock API and verify MCP discovery, HTTP authentication (bearer and Cloudflare Access tokens signed by a local test key), Host and method checks, body limits, tool exclusion, tool annotations, input validation, reindex routing, partial health responses, and successful handling of `204 No Content` deletions. They do not modify a live OpenArchiver instance.
 
+## Search response format
+
+OpenArchiver's search returns each hit twice: the document, and `_formatted`, a full second copy with `<em>` highlight tags. `search_emails` drops `_formatted`; the body stays in `body` and the match offsets in `_matchesPosition`.
+
+A `body` (or an attachment's indexed `content`) longer than `bodyChars` (default `2000`, maximum `200000`) is cut to an excerpt of that length around its first match: a quarter of the window before the match, the rest after, with `…` at each cut. Such a hit gains `bodyTruncated: true`, `bodyLength` (full length) and `bodyExcerptStart`; attachments gain `contentTruncated`, `contentLength` and `contentExcerptStart`. `_matchesPosition` keeps Meilisearch's offsets into the full text. Call `get_email` for the whole message, or pass `bodyChars: 0` for whole bodies.
+
+Measured on a real archive, 10 hits: about 333k characters upstream, about 37k with the default, about 166k with `bodyChars: 0`.
+
 ## Email response format
 
-OpenArchiver returns raw MIME as a serialized Node Buffer. `get_email` decodes it locally and returns a `parsed` object containing `text`, `html`, addresses, message headers, and attachment metadata (`filename`, MIME type, size, and SHA-256). Existing archive metadata and thread details are retained. Attachment bytes and the large raw byte array are omitted by default. `includeRaw: true` retains the original API payload alongside the decoded result.
+OpenArchiver returns raw MIME as a serialized Node Buffer. `get_email` decodes it locally and returns a `parsed` object containing `text`, addresses, message headers, and attachment metadata (`filename`, MIME type, size, and SHA-256). Existing archive metadata and thread details are retained. Attachment bytes and the large raw byte array are omitted by default. `includeRaw: true` retains the original API payload alongside the decoded result.
+
+`parsed.text` is always present: the message's own plain-text part, or text generated from the HTML when the message has none. The HTML body is left out by default (it was about 79% of a typical response) and replaced by `htmlAvailable` and `htmlLength`; `includeHtml: true` returns it as `parsed.html`. Ask for it when layout matters: invoices, statements, receipts, anything in tables. This differs from upstream, which always includes HTML; calling `readableEmail` directly still defaults to including it.
 
 HTML is returned as data and is not sanitized for browser rendering. MIME parsing uses [MailParser](https://nodemailer.com/extras/mailparser), including charset and transfer-encoding decoding. Parsing buffers the message and attachments in memory; very large messages require corresponding available memory.
 

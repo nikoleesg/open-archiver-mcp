@@ -31,7 +31,20 @@ before(async () => {
   api = http.createServer((request, response) => {
     apiRequests.push({ url: request.url, key: request.headers["x-api-key"] });
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ hits: [], total: 0 }));
+    const body = "x".repeat(5000) + "invoice" + "y".repeat(5000);
+    response.end(
+      JSON.stringify({
+        total: 1,
+        hits: [
+          {
+            id: "hit",
+            body,
+            _formatted: { body },
+            _matchesPosition: { body: [{ start: 5000, length: 7 }] },
+          },
+        ],
+      }),
+    );
   });
   apiUrl = await listen(api);
 
@@ -194,7 +207,22 @@ test("bearer auth: rejects missing and wrong tokens, serves tools with the right
   assert.equal(result.isError, undefined);
   assert.equal(apiRequests.length, before + 1);
   assert.match(apiRequests.at(-1).url, /^\/api\/v1\/search\?keywords=invoice/);
+  assert.doesNotMatch(
+    apiRequests.at(-1).url,
+    /bodyChars/,
+    "bodyChars stays in the MCP",
+  );
   assert.equal(apiRequests.at(-1).key, "test-key");
+  const hit = JSON.parse(result.content[0].text).hits[0];
+  assert.equal(hit._formatted, undefined);
+  assert.equal(hit.bodyTruncated, true);
+  assert.equal(hit.bodyLength, 10007);
+  assert.ok(hit.body.includes("invoice") && hit.body.length <= 2002);
+  const whole = await c.callTool({
+    name: "search_emails",
+    arguments: { keywords: "invoice", bodyChars: 0 },
+  });
+  assert.equal(JSON.parse(whole.content[0].text).hits[0].body.length, 10007);
   await c.close();
 });
 
