@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [1.0.2-http.4] - 2026-11-30
+
+### Fixed
+
+- README: the build-from-source example cloned the outdated `v1.0.2-http.1` tag; it now names `<TAG>` and points at the tag list, so it no longer goes stale with each release.
+
 ## [1.0.2-http.3] - 2026-11-28
 
 ### Added

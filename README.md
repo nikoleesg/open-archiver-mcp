@@ -58,10 +58,11 @@ npm run build
 npm test
 ```
 
-This fork is not published to a package registry. Build it from a tag:
+This fork is not published to a package registry. Build it from a release tag, where `<TAG>` is the
+newest `v*-http.*` tag listed under [Tags](https://github.com/nikoleesg/open-archiver-mcp/tags):
 
 ```bash
-git clone --branch v1.0.2-http.1 https://github.com/nikoleesg/open-archiver-mcp.git
+git clone --branch <TAG> https://github.com/nikoleesg/open-archiver-mcp.git
 cd open-archiver-mcp && npm ci && npm run build
 ```
 
